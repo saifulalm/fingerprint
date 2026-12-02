@@ -88,12 +88,25 @@ model ReportSchedule {
 model SyncJob {
   id           String    @id @default(uuid())
   deviceKey    String
+  deviceLabel  String?
+  kind         String    @default("manual")
   status       String    @default("running")
+  rangeStart   DateTime?
+  rangeEnd     DateTime?
+  pulled       Int       @default(0)
+  inserted     Int       @default(0)
+  skipped      Int       @default(0)
+  totalMatches Int?
+  truncated    Boolean   @default(false)
+  durationMs   Int?
   startTime    DateTime
   endTime      DateTime?
   recordsCount Int       @default(0)
   errorMsg     String?
   createdAt    DateTime  @default(now())
+
+  @@index([createdAt])
+  @@index([deviceKey, createdAt])
 }
 
 model SystemSetting {

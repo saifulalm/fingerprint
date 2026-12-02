@@ -3,7 +3,7 @@ import { useState, useEffect, useRef } from 'react';
 import { Outlet, NavLink, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard, ClipboardList, Users, Monitor, FileText, Calendar,
-  MessageSquare, LogOut, RefreshCw, Menu, X, Shield,
+  MessageSquare, LogOut, RefreshCw, Menu, X, Shield, Repeat,
   Fingerprint, ChevronRight, Cpu, Settings as SettingsIcon
 } from 'lucide-react';
 import api from '../services/api.js';
@@ -20,6 +20,7 @@ const NAV = [
   { path: '/employees', icon: Fingerprint, key: 'nav.employees' },
   { path: '/reports', icon: FileText, key: 'nav.reports' },
   { path: '/scheduler', icon: Calendar, key: 'nav.scheduler' },
+  { path: '/sync', icon: Repeat, key: 'nav.sync' },
   { path: '/whatsapp', icon: MessageSquare, key: 'nav.whatsapp' },
   { path: '/settings', icon: SettingsIcon, key: 'nav.settings' },
 ];

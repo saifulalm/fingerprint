@@ -26,7 +26,9 @@ import employeesRoutes from './routes/employeesRoutes.js';
 import schedulerRoutes from './routes/schedulerRoutes.js';
 import settingsRoutes from './routes/settingsRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
+// Routes
 import deviceCenterRoutes from './routes/deviceCenterRoutes.js';
+import syncRoutes from './routes/syncRoutes.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -116,6 +118,7 @@ app.use('/api/scheduler', schedulerRoutes);
 app.use('/api/settings', settingsRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/device-center', deviceCenterRoutes);
+app.use('/api/sync', syncRoutes);
 
 // ─── Serve React app (SPA — all routes serve index.html, React Router handles routing) ──
 const indexPath = path.join(__dirname, '../../web/dist/index.html');
@@ -172,25 +175,18 @@ const server = app.listen(config.port, async () => {
     }
   }, 1000);
 
-  // ─── Background sync on startup ────────────────────────────────────────────
-  // Runs async so it doesn't block server startup.
-  // Sinkronisasi mencakup 14 hari terakhir supaya laporan periode terkini
-  // selalu punya data, walau server sempat mati beberapa hari.
+  // ─── Sinkronisasi absensi ──────────────────────────────────────────────────
+  // Dulu hanya sekali saat start dengan jendela 14 hari tetap, sehingga selama
+  // server hidup tidak ada event baru yang masuk dan kegagalan hilang di
+  // console. Sekarang dijalankan berulang oleh penjadwal (interval dari
+  // pengaturan, default 5 menit, dengan backoff bila perangkat mati) dan setiap
+  // percobaan tercatat di tabel SyncJob.
   setTimeout(async () => {
     try {
-      const { syncRangeToDb } = await import('./services/attendanceSyncService.js');
-      const now = new Date();
-      const today = new Date(now.getTime() + 7 * 3600 * 1000).toISOString().slice(0, 10);
-      const from = new Date(now.getTime() - 13 * 86400000).toISOString().slice(0, 10);
-      console.log(`[Startup] Syncing attendance: ${from} → ${today}...`);
-      const result = await syncRangeToDb(from, today);
-      console.log(
-        `[Startup] Sync done: ${result.synced} events synced, ${result.skipped} skipped, ` +
-        `per device: ${JSON.stringify(result.byDevice)}` +
-        (result.errors.length ? ` | errors: ${result.errors.join('; ')}` : ''),
-      );
+      const { startSyncScheduler } = await import('./services/syncScheduler.js');
+      startSyncScheduler();
     } catch (err) {
-      console.warn('[Startup] Sync failed:', err.message);
+      console.warn('[Startup] Sync scheduler failed:', err.message);
     }
   }, 2000);
 });

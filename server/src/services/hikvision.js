@@ -61,12 +61,18 @@ export function getMinorLabel(minor) {
 // ─── Digest auth ────────────────────────────────────────────────────────────────
 function md5(s) { return crypto.createHash('md5').update(s).digest('hex'); }
 
+// Batas atas timeout per request ISAPI. Sebelumnya buildCfg memotong semua
+// timeout ke 5000 ms, sehingga permintaan halaman event yang meminta 15000 ms
+// tetap mati di 5 detik dan device lambat selalu terlihat "offline".
+export const ISAPI_MAX_TIMEOUT = parseInt(process.env.ISAPI_TIMEOUT_MS || '30000', 10);
+export const ISAPI_PROBE_TIMEOUT = parseInt(process.env.ISAPI_PROBE_TIMEOUT_MS || '8000', 10);
+
 // Ekspor digestRequest supaya service admin perangkat (hikvisionAdmin.js)
 // memakai MEKANISME AUTENTIKASI YANG SAMA — bukan salinan terpisah.
 // Dua implementasi digest yang berbeda pasti akan diverge suatu saat.
 export async function digestRequest({ url, method='GET', data=null, username, password, timeout=3000, signal }) {
   const buildCfg = (auth) => {
-    const cfg = { method, url, timeout: Math.min(timeout, 5000), headers: {}, signal };
+    const cfg = { method, url, timeout: Math.min(timeout, ISAPI_MAX_TIMEOUT), headers: {}, signal };
     if (data !== null) { cfg.data = data; cfg.headers['Content-Type'] = 'application/json'; }
     if (auth) cfg.headers['Authorization'] = auth;
     return cfg;
@@ -168,13 +174,22 @@ export async function fetchAllUsers(dev) {
 //   Catatan: `searchID` harus SAMA untuk seluruh halaman satu proses.
 //   Mengganti searchID antar halaman membuat perangkat mengulang halaman
 //   pertama (hasil duplikat), bukan melanjutkan.
-export async function fetchAllEvents(dev, startDate, endDate) {
+export async function fetchAllEvents(dev, startDate, endDate, opts = {}) {
   const events = [];
   const seen = new Set();
   let position = 0;
-  const MAX_PAGES = 200; // batas keras: 200 × 10 = 2000 event per perangkat
-  const PAGE_SIZE = 30;   // perangkat membalas max 10 event per halaman
-  const searchID = `fp${Date.now()}`;
+  // Batas halaman bisa dinaikkan lewat opts.maxPages saat backfill rentang
+  // panjang. Default 400 halaman (~4000 event) per perangkat, dan bila
+  // perangkat masih melaporkan MORE saat batas tercapai, hasil ditandai
+  // `truncated` supaya UI bisa memperingatkan bahwa data masih tersisa.
+  const MAX_PAGES = Number(opts.maxPages) > 0 ? Number(opts.maxPages) : 400;
+  const PAGE_SIZE = Number(opts.pageSize) > 0 ? Number(opts.pageSize) : 30;
+  const searchID = opts.searchID || `fp${Date.now()}`;
+  const tzOffset = opts.tzOffset || config.tzOffset;
+  let totalMatches = null;
+  let truncated = false;
+  let lastStatus = null;
+  let lastError = null;
 
   for (let page = 0; page < MAX_PAGES; page++) {
     try {
@@ -185,8 +200,8 @@ export async function fetchAllEvents(dev, startDate, endDate) {
           maxResults: PAGE_SIZE,
           major: 0,
           minor: 0,
-          startTime: `${startDate}T00:00:00+07:00`,
-          endTime:   `${endDate}T23:59:59+07:00`,
+          startTime: `${startDate}T00:00:00${tzOffset}`,
+          endTime:   `${endDate}T23:59:59${tzOffset}`,
         },
       };
       const resp = await digestRequest({
@@ -199,6 +214,12 @@ export async function fetchAllEvents(dev, startDate, endDate) {
       });
       const body = resp.data;
       const evData = body?.AcsEvent || {};
+      lastStatus = evData.responseStatusStrg || lastStatus;
+      // totalMatches = seluruh event di rentang ini menurut perangkat (bukan
+      // hanya halaman aktif) — dipakai untuk mendeteksi pemotongan di akhir.
+      if (totalMatches == null && evData.totalMatches != null) {
+        totalMatches = parseInt(evData.totalMatches, 10) || 0;
+      }
       if (evData.responseStatusStrg === 'NO MATCH' || evData.responseStatusStrg === 'BAD REQUEST') break;
 
       const rawList = evData.InfoList;
@@ -238,18 +259,60 @@ export async function fetchAllEvents(dev, startDate, endDate) {
       // hentikan agar tidak loop tak terbatas.
       if (list.length === 0) break;
     } catch (_err) {
-      console.warn(`[Events] ${dev.label}: page ${page} failed — ${_err.message}`);
+      // Kegagalan halaman TIDAK boleh lagi ditelan diam-diam: pesan disimpan
+      // dan diteruskan ke pemanggil, lalu dicatat sebagai lastError device.
+      lastError = `halaman ${page}: ${_err.message}`;
+      console.warn(`[Events] ${dev.label}: ${lastError}`);
       break;
     }
   }
-  console.log(`[Events] ${dev.label}: ${events.length} events (${startDate}..${endDate})`);
+  truncated = lastStatus === 'MORE';
+  console.log(`[Events] ${dev.label}: ${events.length} events (${startDate}..${endDate})` +
+    `${totalMatches != null ? ` / ${totalMatches} di perangkat` : ''}${truncated ? ' [TERPOTONG]' : ''}`);
+  // Metadata ditempel pada array agar pemanggil lama (yang hanya membaca
+  // panjang/iterasi) tetap kompatibel tanpa ubah kontrak.
+  events.totalMatches = totalMatches;
+  events.truncated = truncated;
+  events.error = lastError;
   return events;
+}
+
+// ─── Total event di perangkat untuk rentang tertentu ────────────────────────────
+// Endpoint resmi ISAPI: POST /ISAPI/AccessControl/AcsEventTotalNum?format=json
+// Dipakai untuk membandingkan jumlah event di perangkat vs yang tersimpan di DB,
+// sehingga lubang data bisa dideteksi sebelum sync berjalan.
+export async function fetchEventTotal(dev, startDate, endDate, opts = {}) {
+  const tzOffset = opts.tzOffset || config.tzOffset;
+  try {
+    const resp = await digestRequest({
+      url: `http://${dev.ip}/ISAPI/AccessControl/AcsEventTotalNum?format=json`,
+      method: 'POST',
+      data: {
+        AcsEventTotalNumCond: {
+          major: 0,
+          minor: 0,
+          startTime: `${startDate}T00:00:00${tzOffset}`,
+          endTime: `${endDate}T23:59:59${tzOffset}`,
+        },
+      },
+      username: dev.username,
+      password: dev.password,
+      timeout: opts.timeout || ISAPI_PROBE_TIMEOUT,
+    });
+    const data = resp.data?.AcsEventTotalNum || {};
+    return {
+      total: parseInt(data.numOfMatches ?? data.totalMatches ?? 0, 10) || 0,
+      status: data.responseStatusStrg || 'OK',
+    };
+  } catch (err) {
+    return { total: null, status: 'error', error: err.message };
+  }
 }
 
 // ─── Get device info ────────────────────────────────────────────────────────────
 export async function getDeviceInfo(dev, signal) {
   try {
-    const resp = await digestRequest({ url: `http://${dev.ip}/ISAPI/System/deviceInfo`, username: dev.username, password: dev.password, timeout: 3000, signal });
+    const resp = await digestRequest({ url: `http://${dev.ip}/ISAPI/System/deviceInfo`, username: dev.username, password: dev.password, timeout: ISAPI_PROBE_TIMEOUT, signal });
     const info = (await parseXML(resp.data)).DeviceInfo || {};
     return { label: dev.label, ip: dev.ip, deviceName: info.deviceName||'-', model: info.model||'-', serialNumber: info.serialNumber||'-', firmwareVersion: info.firmwareVersion||'-', hardwareVersion: info.hardwareVersion||'-', status: 'online' };
   } catch (err) {
