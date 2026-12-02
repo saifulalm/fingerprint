@@ -133,44 +133,159 @@ function xmlEscape(s) {
  * @returns {Promise<{ ok: boolean, written?: string, mode?: string, attempts: string[] }>}
  */
 export async function setDeviceClock(dev, { mode = 'manual' } = {}) {
-  const localTime = wibIsapiTime();
+  // Jam dinding WIB yang akan ditulis. Tanda zona pada payload MENGIKUTI
+  // perangkat: firmware menulis `+08:00` walau jam dindingnya WIB, dan bila
+  // kita kirim `+07:00` perangkat menggeser jam satu jam.
+  const requested = wibIsapiTime();
+
+  let current = null;
+  try { current = await fetchDeviceClock(dev); } catch { /* tetap lanjut */ }
+
+  const tag = current?.taggedOffset || '+08:00';
+  const localTime = requested.replace(/\+07:00$/, tag);
+  const timeZone = current?.timeZone && /[A-Za-z]/.test(current.timeZone) ? current.timeZone : null;
+  const zoneIndex = /^\d+$/.test(String(current?.timeZone || '')) ? Number(current.timeZone) : null;
+
   const attempts = [];
 
-  const payloads = [
+  // Strategi paling aman: kembalikan XML yang PERANGKAT sendiri kirim, hanya
+  // ganti nilai `localTime`. Dengan begitu urutan elemen, atribut version,
+  // namespace, dan timeZone persis seperti yang firmware harapkan.
+  let echo = null;
+  try {
+    const r = await readIsapi(dev, '/ISAPI/System/time', { timeout: ISAPI_PROBE_TIMEOUT });
+    if (r.format === 'xml' && /<localTime>/.test(String(r.body))) {
+      echo = {
+        label: 'echo-device-xml',
+        path: '/ISAPI/System/time',
+        contentType: 'application/xml',
+        data: String(r.body).replace(/<localTime>[^<]*<\/localTime>/, `<localTime>${xmlEscape(localTime)}</localTime>`),
+      };
+    } else if (r.format === 'json' && r.raw?.Time) {
+      const clone = JSON.parse(JSON.stringify(r.raw));
+      clone.Time.localTime = localTime;
+      echo = {
+        label: 'echo-device-json',
+        path: '/ISAPI/System/time',
+        contentType: 'application/json',
+        data: JSON.stringify(clone),
+      };
+    }
+  } catch { /* lanjut dengan varian statis */ }
+
+  const variants = [
+    ...(echo ? [echo] : []),
     {
-      label: 'json',
-      contentType: 'application/json',
-      data: JSON.stringify({ Time: { timeMode: mode, localTime } }),
+      // Bentuk yang diwajibkan ISAPI: envelope dengan version + xmlns.
+      label: 'xml-full',
+      path: '/ISAPI/System/time',
+      contentType: 'application/xml',
+      data: `<?xml version="1.0" encoding="UTF-8"?>\n<Time version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema">`
+        + `<timeMode>${xmlEscape(mode)}</timeMode>`
+        + `<localTime>${xmlEscape(localTime)}</localTime>`
+        + (timeZone ? `<timeZone>${xmlEscape(timeZone)}</timeZone>` : '')
+        + `</Time>`,
     },
     {
-      label: 'xml',
+      // Tanpa atribut — sebagian firmware lama justru menolak atribut.
+      label: 'xml-plain',
+      path: '/ISAPI/System/time',
       contentType: 'application/xml',
       data: `<?xml version="1.0" encoding="UTF-8"?><Time><timeMode>${xmlEscape(mode)}</timeMode><localTime>${xmlEscape(localTime)}</localTime></Time>`,
     },
+    {
+      // Endpoint khusus jam saja — yang dipakai banyak terminal akses.
+      label: 'localTime',
+      path: '/ISAPI/System/time/localTime',
+      contentType: 'application/xml',
+      data: `<?xml version="1.0" encoding="UTF-8"?><Time><localTime>${xmlEscape(localTime)}</localTime></Time>`,
+    },
+    {
+      label: 'json',
+      path: '/ISAPI/System/time',
+      contentType: 'application/json',
+      data: JSON.stringify({
+        Time: {
+          timeMode: mode,
+          localTime,
+          ...(zoneIndex != null ? { timeZone: zoneIndex } : {}),
+        },
+      }),
+    },
+    {
+      // Sebagian firmware hanya menerima JSON bila format=json diminta.
+      label: 'json-format',
+      path: '/ISAPI/System/time?format=json',
+      contentType: 'application/json',
+      data: JSON.stringify({
+        Time: {
+          timeMode: mode,
+          localTime,
+          ...(zoneIndex != null ? { timeZone: zoneIndex } : {}),
+        },
+      }),
+    },
   ];
 
-  for (const p of payloads) {
+  for (const v of variants) {
     try {
-      await digestRequest({
-        url: `http://${dev.ip}/ISAPI/System/time`,
+      const resp = await digestRequest({
+        url: `http://${dev.ip}${v.path}`,
         method: 'PUT',
-        data: p.data,
-        contentType: p.contentType,
+        data: v.data,
+        contentType: v.contentType,
         username: dev.username,
         [AUTH_KEY]: dev[AUTH_KEY],
         timeout: ISAPI_PROBE_TIMEOUT,
       });
-      attempts.push(`${p.label}: ok`);
+      // ISAPI bisa membalas 200 dengan statusCode 4 di dalam body.
+      const rejected = isapiRejection(resp.data);
+      if (rejected) {
+        attempts.push(`${v.label}: ${rejected}`);
+        continue;
+      }
+      attempts.push(`${v.label}: ok`);
       // Baca ulang supaya yang dilaporkan adalah jam yang BENAR-BENAR
       // tersimpan di perangkat, bukan yang kita kirim.
       const after = await fetchDeviceClock(dev);
-      return { ok: true, written: localTime, mode, report: after, attempts };
+      return { ok: true, written: localTime, mode, timeZone, tag, report: after, attempts };
     } catch (err) {
-      attempts.push(`${p.label}: ${err.response?.status ? `HTTP ${err.response.status} ` : ''}${err.message}`);
+      attempts.push(`${v.label}: ${describePutError(err)}`);
     }
   }
 
-  return { ok: false, written: localTime, mode, attempts, error: attempts.join(' | ') };
+  return {
+    ok: false,
+    written: localTime,
+    mode,
+    timeZone,
+    tag,
+    attempts,
+    error: `Perangkat menolak penyetelan jam. ${attempts.join(' | ')}`,
+  };
+}
+
+/** Ambil alasan penolakan dari body ISAPI (XML atau JSON), tanpa tag. */
+function isapiRejection(body) {
+  if (body == null) return null;
+  const text = typeof body === 'string' ? body : JSON.stringify(body);
+  const code = (text.match(/"?statusCode"?\s*[:=]\s*"?([1-9])/) || text.match(/<statusCode>\s*([1-9])/) || [])[1];
+  if (!code || Number(code) < 4) return null;
+  const reason = (text.match(/"?statusString"?\s*[:=]\s*"?([^"<]+)/) || [])[1] || '';
+  return `statusCode ${code}${reason ? ` (${reason.trim()})` : ''}`;
+}
+
+/** Pesan error yang menyertakan alasan dari perangkat, bukan hanya "400". */
+function describePutError(err) {
+  const status = err.response?.status;
+  const body = err.response?.data;
+  let reason = '';
+  if (body != null) {
+    const text = typeof body === 'string' ? body : JSON.stringify(body);
+    const clean = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    reason = clean.slice(0, 140);
+  }
+  return `${status ? `HTTP ${status}` : err.message}${reason ? ` — ${reason}` : ''}`;
 }
 
 /** |selisih| di bawah ambang ini dianggap wajar (NTP tidak pernah presisi). */
