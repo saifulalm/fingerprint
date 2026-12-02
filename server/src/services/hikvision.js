@@ -70,10 +70,10 @@ export const ISAPI_PROBE_TIMEOUT = parseInt(process.env.ISAPI_PROBE_TIMEOUT_MS |
 // Ekspor digestRequest supaya service admin perangkat (hikvisionAdmin.js)
 // memakai MEKANISME AUTENTIKASI YANG SAMA — bukan salinan terpisah.
 // Dua implementasi digest yang berbeda pasti akan diverge suatu saat.
-export async function digestRequest({ url, method='GET', data=null, username, password, timeout=3000, signal }) {
+export async function digestRequest({ url, method='GET', data=null, username, password, timeout=3000, signal, contentType='application/json' }) {
   const buildCfg = (auth) => {
     const cfg = { method, url, timeout: Math.min(timeout, ISAPI_MAX_TIMEOUT), headers: {}, signal };
-    if (data !== null) { cfg.data = data; cfg.headers['Content-Type'] = 'application/json'; }
+    if (data !== null) { cfg.data = data; cfg.headers['Content-Type'] = contentType; }
     if (auth) cfg.headers['Authorization'] = auth;
     return cfg;
   };
@@ -101,6 +101,38 @@ export async function digestRequest({ url, method='GET', data=null, username, pa
 
 async function parseXML(xml) {
   return xml2js.parseStringPromise(xml, { explicitArray: false, ignoreAttrs: false });
+}
+
+/**
+ * Baca satu endpoint ISAPI dan kembalikan objek root yang seragam.
+ *
+ * Firmware DS-K1T8003MF MENGABAIKAN `?format=json` pada sebagian endpoint
+ * (termasuk `/ISAPI/System/time`): balasannya XML, sehingga pembaca yang
+ * hanya mengecek `resp.data.Time` selalu dapat null → jam perangkat
+ * tampil "tidak terbaca" walau perangkat online. Helper ini menerima
+ * keduanya.
+ *
+ * @returns {Promise<{ raw: object, format: 'json'|'xml', body: any }>}
+ */
+export async function readIsapi(dev, path, { timeout = ISAPI_PROBE_TIMEOUT, method = 'GET', data = null, contentType = 'application/json' } = {}) {
+  const resp = await digestRequest({
+    url: `http://${dev.ip}${path}`,
+    method,
+    data,
+    contentType,
+    username: dev.username,
+    password: dev.password,
+    timeout,
+  });
+  const body = resp.data;
+  if (body && typeof body === 'object') return { raw: body, format: 'json', body };
+  const text = String(body ?? '').trim();
+  if (!text) throw new Error(`Balasan kosong dari ${path}`);
+  try {
+    return { raw: await parseXML(text), format: 'xml', body, text };
+  } catch (_) {
+    throw new Error(`Balasan ${path} bukan JSON/XML yang valid`);
+  }
 }
 
 // ─── Device timezone cache (5 min) ───────────────────────────────────────────────

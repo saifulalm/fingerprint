@@ -29,7 +29,7 @@ import QRCode from 'qrcode';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { resolveGatewayUrl } from './settingsService.js';
+import { resolveGatewayConfig } from './settingsService.js';
 import { maskSensitiveUrl } from '../utils/urlGuard.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -57,8 +57,17 @@ const SESSION_DIR = process.env.WHATSAPP_BAILEYS_SESSION_DIR
 //
 // Karena URL kini bisa berubah saat runtime, semua pembacaan WA_GATEWAY_URL
 // diganti dengan `getGatewayUrl()` yang async dan membaca nilai terbaru.
-const WA_GATEWAY_API_KEY = process.env.WA_GATEWAY_API_KEY || null;
-const WA_GATEWAY_SESSION = process.env.WA_GATEWAY_SESSION || 'default';
+// URL, API key, dan nama sesi kini dibaca dari Pengaturan (menu WhatsApp →
+// Pengaturan) dengan env sebagai fallback, lewat `resolveGatewayConfig()`.
+// Sebelumnya API key dan nama sesi HANYA dari env, jadi gateway OpenWA
+// dengan autentikasi tidak bisa dipasang dari UI.
+const DEFAULT_GATEWAY_SESSION = process.env.WA_GATEWAY_SESSION || 'default';
+
+/** Nama sesi disanitasi sesuai aturan OpenWA: 3-50 karakter, huruf/angka/hyphen. */
+function sanitizeSessionName(raw) {
+  const cleaned = String(raw || '').replace(/[^a-zA-Z0-9-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 50);
+  return cleaned.length >= 3 ? cleaned : (cleaned ? `${cleaned}-wa` : 'bioclock');
+}
 
 // Nama sesi OpenWA dibersihkan SEKALI di sini, lalu dipakai PADA.lookup
 // maupun saat create.
@@ -67,7 +76,12 @@ const WA_GATEWAY_SESSION = process.env.WA_GATEWAY_SESSION || 'default';
 // yang sudah disanitasi,polling 5 detik akan gagal menemukan sesi yang
 // baru dibuat dan membuat sesi DUPLIKAT setiap kali. Karena itu keduanya
 // WAJIB memakai variabel yang sama.
-const GATEWAY_SESSION_NAME = (WA_GATEWAY_SESSION.replace(/[^a-zA-Z0-9-]/g, '-').slice(0, 50) || 'bioclock');
+// Nama sesi SANITASI tetap memakai satu helper yang sama untuk lookup dan
+// create, sehingga polling tidak pernah membuat sesi duplikat.
+async function getGatewaySessionName() {
+  const cfg = await resolveGatewayConfig();
+  return sanitizeSessionName(cfg.session || DEFAULT_GATEWAY_SESSION);
+}
 
 // Batas waktu tiap panggilan ke gateway. Halaman WhatsApp mem-polling status
 // tiap 5 detik, jadi gateway yang tidak merespons harus gagal CEPAT — bukan
@@ -146,6 +160,7 @@ const GATEWAY_URL_CACHE_MS = 2000;
 
 // Nilai gateway yang terakhir diketahui (sinkron, selalu siap dibaca).
 let currentGatewayUrl = '';
+let currentGatewaySession = DEFAULT_GATEWAY_SESSION;
 
 /**
  * Ambil URL gateway WhatsApp yang efektif (settings > env).
@@ -157,10 +172,11 @@ async function getGatewayUrl() {
   if (gatewayUrlCache.value !== null && (now - gatewayUrlCache.at) < GATEWAY_URL_CACHE_MS) {
     return gatewayUrlCache.value;
   }
-  const url = await resolveGatewayUrl();
-  gatewayUrlCache = { value: url, at: now };
-  currentGatewayUrl = url;
-  return url;
+  const cfg = await resolveGatewayConfig();
+  gatewayUrlCache = { value: cfg.url, at: now };
+  currentGatewayUrl = cfg.url;
+  currentGatewaySession = cfg.session;
+  return cfg.url;
 }
 
 /**
@@ -195,8 +211,10 @@ async function gatewayRequest(method, endpoint, body = null) {
     'Accept': 'application/json',
   };
   // API key hanya lewat header — jangan pernah ditaruh di URL (bocor ke access log).
-  if (WA_GATEWAY_API_KEY) {
-    headers['X-API-Key'] = WA_GATEWAY_API_KEY;
+  // Dibaca dari Pengaturan tiap request agar perubahan langsung berlaku.
+  const gw = await resolveGatewayConfig();
+  if (gw.apiKey) {
+    headers['X-API-Key'] = gw.apiKey;
   }
 
   const options = {
@@ -276,9 +294,10 @@ function scrubGatewayUrl(message, rawUrl) {
  * @returns {Promise<string|null>} UUID sesi, atau null bila belum ada.
  */
 async function findGatewaySessionId() {
-  const list = await gatewayRequest('GET', '/api/sessions?name=' + encodeURIComponent(GATEWAY_SESSION_NAME));
+  const sessionName = await getGatewaySessionName();
+  const list = await gatewayRequest('GET', '/api/sessions?name=' + encodeURIComponent(sessionName));
   const arr = Array.isArray(list) ? list : (list?.sessions || []);
-  const found = arr.find((s) => s && (s.name === GATEWAY_SESSION_NAME || s.id === WA_GATEWAY_SESSION));
+  const found = arr.find((s) => s && (s.name === sessionName || s.id === sessionName));
   return found?.id || null;
 }
 
@@ -301,11 +320,12 @@ async function ensureGatewaySession() {
     }
 
     // Nama sesi punya aturan: 3-50 karakter, hanya huruf/angka/hyphen.
-    const created = await gatewayRequest('POST', '/api/sessions', { name: GATEWAY_SESSION_NAME });
+    const sessionName = await getGatewaySessionName();
+    const created = await gatewayRequest('POST', '/api/sessions', { name: sessionName });
     const id = created?.id;
     if (!id) throw new GatewayError('Gateway tidak mengembalikan id sesi', 502);
     gatewaySessionId = id;
-    console.log('[WhatsApp] Sesi OpenWA dibuat:', id, '(nama:', GATEWAY_SESSION_NAME + ')');
+    console.log('[WhatsApp] Sesi OpenWA dibuat:', id, '(nama:', sessionName + ')');
     return id;
   })();
 
@@ -613,6 +633,57 @@ export const whatsappService = {
       await new Promise(r => setTimeout(r, 300));
     }
     return null;
+  },
+
+  /**
+   * Uji koneksi OpenWA dari menu WhatsApp.
+   *
+   * Tidak memulai sesi atau pairing — hanya memanggil `GET /api/sessions`
+   * supaya salah URL / API key / jaringan langsung terlihat tanpa harus
+   * menunggu QR gagal muncul.
+   */
+  async testGateway() {
+    const cfg = await resolveGatewayConfig();
+    const sessionName = sanitizeSessionName(cfg.session);
+    const base = {
+      configured: Boolean(cfg.url),
+      url: maskSensitiveUrl(cfg.url || ''),
+      session: sessionName,
+      apiKeyConfigured: Boolean(cfg.apiKey),
+      apiKeySource: cfg.apiKeySource,
+    };
+    if (!cfg.url) {
+      return {
+        ...base,
+        ok: false,
+        error: 'OpenWA Gateway URL belum diisi di Pengaturan WhatsApp, dan WA_GATEWAY_URL pada .env kosong.',
+      };
+    }
+    // Sisa konfigurasi gaya Fonnte/WaBlas: URL berisi path /api/send atau
+    // token di query. OpenWA butuh ALAMAT DASAR (mis. http://host:8000);
+    // path API ditempel oleh aplikasi sendiri.
+    const looksLikeLegacy = /\/api\/send\b/i.test(cfg.url) || /[?&]token=/i.test(cfg.url) || /\/api\/?$/i.test(cfg.url);
+    const warning = looksLikeLegacy
+      ? 'URL tampaknya masih format gateway lama (berisi /api/send atau token). OpenWA memakai alamat dasar tanpa path, mis. http://127.0.0.1:8000.'
+      : null;
+    const started = Date.now();
+    try {
+      const list = await gatewayRequest('GET', '/api/sessions');
+      const arr = Array.isArray(list) ? list : (list?.sessions || []);
+      const found = arr.find((s) => s && (s.name === sessionName || s.id === sessionName)) || null;
+      return {
+        ...base,
+        ok: true,
+        warning,
+        latencyMs: Date.now() - started,
+        totalSessions: arr.length,
+        sessionFound: Boolean(found),
+        sessionId: found?.id || null,
+        sessionState: found?.status || null,
+      };
+    } catch (err) {
+      return { ...base, ok: false, warning, latencyMs: Date.now() - started, error: err.message };
+    }
   },
 
   /** Get OpenWA gateway status */
@@ -945,7 +1016,7 @@ export const whatsappService = {
       return {
         mode: 'gateway',
         gateway: maskSensitiveUrl(currentGatewayUrl),
-        session: WA_GATEWAY_SESSION,
+        session: currentGatewaySession,
         sessionId: gatewaySessionId,
       };
     }
@@ -986,6 +1057,6 @@ export {
   gatewayRequest,
   findGatewaySessionId,
   ensureGatewaySession,
-  GATEWAY_SESSION_NAME as gatewaySessionName,
+  getGatewaySessionName as gatewaySessionName,
   getGatewayUrl,
 };

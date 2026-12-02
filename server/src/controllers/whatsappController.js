@@ -33,6 +33,15 @@ export async function disconnectWhatsApp(req, res) {
   }
 }
 
+export async function testWhatsAppGateway(req, res) {
+  try {
+    const result = await whatsappService.testGateway();
+    res.status(result.ok ? 200 : 502).json(result);
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+}
+
 export async function getWhatsAppStatus(req, res) {
   try {
     // Segarkan URL gateway dari Pengaturan lebih dulu.

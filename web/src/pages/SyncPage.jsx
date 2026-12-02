@@ -8,6 +8,7 @@ import SyncDeviceCards from '../components/sync/SyncDeviceCards.jsx';
 import BackfillPanel from '../components/sync/BackfillPanel.jsx';
 import SyncHistoryTable from '../components/sync/SyncHistoryTable.jsx';
 import SyncSettingsPanel from '../components/sync/SyncSettingsPanel.jsx';
+import DeviceDetailPanel from '../components/sync/DeviceDetailPanel.jsx';
 
 const TABS = ['overview', 'backfill', 'history', 'settings'];
 
@@ -40,6 +41,8 @@ export default function SyncPage() {
   const [runError, setRunError] = useState('');
   const [running, setRunning] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [clockBusyKey, setClockBusyKey] = useState(null);
+  const [detailDeviceKey, setDetailDeviceKey] = useState(null);
 
   const loadOverview = useCallback(async () => {
     try {
@@ -82,6 +85,24 @@ export default function SyncPage() {
       toast(err.response?.data?.error || err.message, 'error');
     } finally {
       setProbing(false);
+    }
+  };
+
+  const handleClockSync = async (key) => {
+    setClockBusyKey(key);
+    try {
+      const { data } = await api.post(`/sync/devices/${key}/clock`);
+      if (data.ok) {
+        toast(t('sync.clock_synced'), 'success');
+      } else {
+        toast(data.error || t('sync.clock_sync_failed'), 'error');
+      }
+      // Probe ulang supaya kartu menampilkan jam yang BARU tersimpan.
+      await handleProbe();
+    } catch (err) {
+      toast(err.response?.data?.error || err.message, 'error');
+    } finally {
+      setClockBusyKey(null);
     }
   };
 
@@ -211,6 +232,20 @@ export default function SyncPage() {
                 onProbe={handleProbe}
                 onSyncNow={handleSyncNow}
                 syncingKey={syncingKey}
+                onClockSync={handleClockSync}
+                clockBusyKey={clockBusyKey}
+                onOpenDetail={setDetailDeviceKey}
+                detailDeviceKey={detailDeviceKey}
+                renderDetail={(d) => (
+                  <DeviceDetailPanel
+                    key={d.deviceKey}
+                    deviceKey={d.deviceKey}
+                    label={d.label}
+                    onClose={() => setDetailDeviceKey(null)}
+                    onClockSync={handleClockSync}
+                    clockBusy={clockBusyKey === d.deviceKey}
+                  />
+                )}
               />
               {overview.coverageGaps?.length > 0 && (
                 <div className="card" style={{ marginTop: 14, padding: '12px 16px', borderColor: 'rgba(245,158,11,.3)' }}>

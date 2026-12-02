@@ -29,6 +29,8 @@ export const SETTINGS_KEYS = [
   // (Fonnte/WaBlas) putting token API sebagai query param. Nilainya tidak
   // pernah dikirim balik ke frontend apa adanya — hanya versi TERSAMAR.
   { key: 'wa_gateway_url', label: 'WA Gateway URL',      group: 'whatsapp', password: false, secret: true, placeholder: 'https://fonnte.com/api/send?token=...', desc: 'URL API gateway WhatsApp' },
+  { key: 'wa_gateway_api_key', label: 'OpenWA API Key', group: 'whatsapp', secret: true, placeholder: 'opsional', desc: 'Dikirim sebagai header X-API-Key ke gateway OpenWA' },
+  { key: 'wa_gateway_session', label: 'OpenWA Session Name', group: 'whatsapp', placeholder: 'default', desc: 'Nama sesi WhatsApp di OpenWA (3-50 karakter)' },
   { key: 'wa_default_to',  label: 'Default Recipient',    group: 'whatsapp', password: false, placeholder: '6281234567890', desc: 'Nomor default penerima WhatsApp' },
   // General
   { key: 'company_name',   label: 'Nama Perusahaan',      group: 'general', password: false, placeholder: 'PT. Nama Perusahaan', desc: 'Nama perusahaan untuk laporan' },

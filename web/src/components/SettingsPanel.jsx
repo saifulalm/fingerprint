@@ -39,7 +39,9 @@ const FIELD_DEFS = {
     // `secret: true` → kolom ditampilkan sebagai password (tidak terbaca
     // sekilas), tidak pernah diisi ulang dari server, dan menampilkan
     // versi TERSAMAR + penanda "sudah dikonfigurasi" di bawahnya.
-    { key: 'wa_gateway_url', label: { id: 'WA Gateway URL', en: 'WA Gateway URL' }, placeholder: 'https://fonnte.com/api/send?token=xxx', type: 'password', secret: true, hint: { id: 'URL API gateway WhatsApp (Fonnte, WaBlas, dll.). Bisa mengandung token API — nilainya tidak pernah ditampilkan.', en: 'WhatsApp gateway API URL (Fonnte, WaBlas, etc.). May contain an API token — the value is never displayed.' } },
+    { key: 'wa_gateway_url', label: { id: 'OpenWA Gateway URL', en: 'OpenWA Gateway URL' }, placeholder: 'http://127.0.0.1:8000', type: 'password', secret: true, hint: { id: 'Alamat dasar OpenWA tanpa /api (mis. http://127.0.0.1:8000). Kosongkan untuk memakai WA_GATEWAY_URL dari .env.', en: 'OpenWA base URL without /api (e.g. http://127.0.0.1:8000). Leave empty to use WA_GATEWAY_URL from .env.' } },
+    { key: 'wa_gateway_api_key', label: { id: 'OpenWA API Key', en: 'OpenWA API Key' }, placeholder: 'opsional — hanya bila gateway mewajibkan X-API-Key', type: 'password', secret: true, hint: { id: 'Dikirim sebagai header X-API-Key. Tidak pernah ditampilkan ulang; kosongkan bila gateway tanpa autentikasi.', en: 'Sent as the X-API-Key header. Never displayed again; keep empty if the gateway has no auth.' } },
+    { key: 'wa_gateway_session', label: { id: 'Nama Sesi OpenWA', en: 'OpenWA Session Name' }, placeholder: 'default', type: 'text', hint: { id: 'Nama sesi WhatsApp di OpenWA (3-50 karakter, huruf/angka/tanda hubung).', en: 'WhatsApp session name in OpenWA (3-50 chars, letters/digits/hyphen).' } },
     { key: 'wa_default_to',  label: { id: 'Nomor Default',  en: 'Default Number' },  placeholder: '6281234567890', type: 'text', hint: { id: 'Nomor HP default penerima (format: 62xxx tanpa +)', en: 'Default recipient phone number (format: 62xxx without +)' } },
   ],
   general: [
@@ -357,7 +359,7 @@ export default function SettingsPanel({ showHeader = true, initialTab = 'email' 
   // `_configured` memberi tahu apakah nilai lama masih tersimpan, dan
   // `_masked` berisi tampilan tersamar (mis. URL gateway dengan token
   // dibullet-kan).
-  const SECRET_FIELDS = new Set(['smtp_pass', 'wa_gateway_url']);
+  const SECRET_FIELDS = new Set(['smtp_pass', 'wa_gateway_url', 'wa_gateway_api_key']);
 
   const normalizeSettings = (raw) => {
     const out = { ...raw };

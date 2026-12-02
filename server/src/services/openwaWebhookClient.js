@@ -147,7 +147,7 @@ export async function upsertRegistration(data) {
     create: {
       remoteId: data.remoteId,
       sessionId: data.sessionId,
-      sessionName: data.sessionName || gatewaySessionName,
+      sessionName: data.sessionName || await gatewaySessionName(),
       url: data.url,
       events: eventsJson,
       secret: data.secret || null,
@@ -155,7 +155,7 @@ export async function upsertRegistration(data) {
     },
     update: {
       sessionId: data.sessionId,
-      sessionName: data.sessionName || gatewaySessionName,
+      sessionName: data.sessionName || await gatewaySessionName(),
       url: data.url,
       events: eventsJson,
       ...(data.secret ? { secret: data.secret } : {}),

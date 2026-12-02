@@ -8,6 +8,9 @@ import {
   putSettings,
   postProbe,
   deleteJob,
+  getDeviceClock,
+  postDeviceClockSync,
+  getDeviceDetail,
 } from '../controllers/syncController.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 
@@ -20,5 +23,8 @@ router.post('/run', asyncHandler(postRunNow));
 router.get('/settings', asyncHandler(getSettings));
 router.put('/settings', asyncHandler(putSettings));
 router.post('/probe', asyncHandler(postProbe));
+router.get('/devices/:key/clock', asyncHandler(getDeviceClock));
+router.post('/devices/:key/clock', asyncHandler(postDeviceClockSync));
+router.get('/devices/:key/detail', asyncHandler(getDeviceDetail));
 
 export default router;

@@ -20,6 +20,18 @@ function fmt(ts, withWib = true) {
   return withWib ? `${text} WIB` : text;
 }
 
+/**
+ * Jam dinding perangkat ("2026-12-02T15:19:00+08:00") → "02/12/26, 15.19 WIB".
+ * TIDAK lewat `new Date()`: tag zona dari firmware tidak bisa dipercaya
+ * (menulis +08:00 walau jam disetel WIB), jadi angka jamnya dipakai apa adanya.
+ */
+function wallClock(localTime) {
+  if (!localTime) return '—';
+  const m = String(localTime).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (!m) return String(localTime);
+  return `${m[3]}/${m[2]}/${m[1].slice(2)}, ${m[4]}.${m[5]} WIB`;
+}
+
 function skewLabel(seconds) {
   if (seconds == null) return '—';
   const abs = Math.abs(seconds);
@@ -34,7 +46,7 @@ const statusColor = {
   running: 'var(--cyan)',
 };
 
-export default function SyncDeviceCards({ devices, probing, onProbe, onSyncNow, syncingKey }) {
+export default function SyncDeviceCards({ devices, probing, onProbe, onSyncNow, syncingKey, onClockSync, clockBusyKey, onOpenDetail, detailDeviceKey, renderDetail }) {
   const { t } = useLang();
 
   return (
@@ -120,7 +132,7 @@ export default function SyncDeviceCards({ devices, probing, onProbe, onSyncNow, 
                   {d.probe.error
                     ? <span style={{ color: 'var(--danger)' }}>{d.probe.error}</span>
                     : <>
-                        <span>{d.probe.model || 'Hikvision'} · {fmt(d.probe.deviceTime)}</span>
+                        <span>{d.probe.model || 'Hikvision'} · {wallClock(d.probe.deviceTime)}</span>
                         <span style={{
                           color: d.probe.clockStatus === 'drift'
                             ? 'var(--danger)'
@@ -133,19 +145,47 @@ export default function SyncDeviceCards({ devices, probing, onProbe, onSyncNow, 
                               ? `${t('sync.clock_drift')}: ${skewLabel(d.probe.clockSkewSeconds)}`
                               : t('sync.clock_unknown')}
                         </span>
+                        {d.probe.clockStatus === 'unknown' && d.probe.clockError && (
+                          <span style={{ fontSize: 10, wordBreak: 'break-word' }}>{d.probe.clockError}</span>
+                        )}
                       </>}
                 </div>
               )}
 
-              <button
-                className="btn btn-primary btn-sm"
-                onClick={() => onSyncNow([d.deviceKey])}
-                disabled={syncingKey === d.deviceKey}
-                style={{ marginTop: 'auto' }}
-              >
-                <RefreshCw size={13} style={{ marginRight: 6, animation: syncingKey === d.deviceKey ? 'spin 1s linear infinite' : 'none' }} />
-                {syncingKey === d.deviceKey ? t('sync.syncing') : t('sync.sync_now')}
-              </button>
+              <div style={{ display: 'flex', gap: 8, marginTop: 'auto' }}>
+                <button
+                  className="btn btn-primary btn-sm"
+                  onClick={() => onSyncNow([d.deviceKey])}
+                  disabled={syncingKey === d.deviceKey}
+                  style={{ flex: 1 }}
+                >
+                  <RefreshCw size={13} style={{ marginRight: 6, animation: syncingKey === d.deviceKey ? 'spin 1s linear infinite' : 'none' }} />
+                  {syncingKey === d.deviceKey ? t('sync.syncing') : t('sync.sync_now')}
+                </button>
+                {onClockSync && (
+                  <button
+                    className="btn btn-outline btn-sm"
+                    onClick={() => onClockSync(d.deviceKey)}
+                    disabled={clockBusyKey === d.deviceKey || online === false}
+                    title={t('sync.clock_set')}
+                    aria-label={`${t('sync.clock_set')} ${d.label}`}
+                  >
+                    <Clock size={13} style={{ animation: clockBusyKey === d.deviceKey ? 'spin 1s linear infinite' : 'none' }} />
+                  </button>
+                )}
+                {onOpenDetail && (
+                  <button
+                    className="btn btn-outline btn-sm"
+                    onClick={() => onOpenDetail(detailDeviceKey === d.deviceKey ? null : d.deviceKey)}
+                    aria-expanded={detailDeviceKey === d.deviceKey}
+                    title={t('sync.detail_title')}
+                  >
+                    <Activity size={13} />
+                  </button>
+                )}
+              </div>
+
+              {onOpenDetail && detailDeviceKey === d.deviceKey && renderDetail?.(d)}
             </div>
           );
         })}

@@ -99,16 +99,22 @@ export async function probeDevices() {
     let clockStatus = 'unknown';
     let deviceTime = null;
     let taggedOffset = null;
+    let timeMode = null;
+    let timeZone = null;
+    let clockError = null;
     if (info?.status === 'online') {
       const clock = await fetchDeviceClock(dev);
       deviceTime = clock.deviceTime;
       taggedOffset = clock.taggedOffset || null;
       clockSkewSeconds = clock.skewSeconds ?? null;
+      timeMode = clock.timeMode || null;
+      timeZone = clock.timeZone || null;
       clockStatus = clockStatusFromSkew(clockSkewSeconds);
       if (clock.error) {
         // Jam tidak terbaca bukan alasan menganggap perangkat mati; status
         // jam tetap 'unknown' dan error perangkat asli dipertahankan.
         clockStatus = 'unknown';
+        clockError = clock.error;
       }
     }
     let totalToday = null;
@@ -128,8 +134,11 @@ export async function probeDevices() {
       firmwareVersion: info?.firmwareVersion || null,
       deviceTime,
       taggedOffset,
+      timeMode,
+      timeZone,
       clockSkewSeconds,
       clockStatus,
+      clockError,
       clockToleranceSeconds: CLOCK_TOLERANCE_SECONDS,
       deviceEventToday: totalToday,
       error: info?.error || null,

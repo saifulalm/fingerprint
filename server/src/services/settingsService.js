@@ -33,7 +33,7 @@ import { maskSensitiveUrl, validateGatewayUrl } from '../utils/urlGuard.js';
 // Kenapa bukan DISAMAR (mask)? Karena frontend menyimpan ulang payload
 // apa adanya saat Save. Kalau server mengirim `?token=••••••`, payload
 // itu akan menimpa URL asli dengan nilai yang sudah rusak.
-export const SECRET_SETTING_KEYS = new Set(['smtp_pass', 'wa_gateway_url']);
+export const SECRET_SETTING_KEYS = new Set(['smtp_pass', 'wa_gateway_url', 'wa_gateway_api_key']);
 
 // Kunci yang nilainya berupa URL gateway. Dipakai untuk membuat masker
 // tampilan (nilai yang sudah tersimpan ditampilkan tersamar, BUKAN
@@ -166,14 +166,44 @@ export function configuredSecretFlags(map) {
  * @returns {Promise<string>} URL tanpa trailing slash, atau '' bila tidak ada
  */
 export async function resolveGatewayUrl(map = null) {
+  const cfg = await resolveGatewayConfig(map);
+  return cfg.url;
+}
+
+/**
+ * Konfigurasi gateway OpenWA yang efektif.
+ *
+ * SEBELUMNYA API key dan nama sesi HANYA dibaca dari env (`WA_GATEWAY_API_KEY`,
+ * `WA_GATEWAY_SESSION`) sekali saat modul di-load. Akibatnya gateway OpenWA
+ * yang mewajibkan `X-API-Key` tidak bisa dipasang dari menu WhatsApp sama
+ * sekali — user hanya bisa mengedit .env lalu restart server.
+ *
+ * @param {Record<string,string>} [map]
+ * @returns {Promise<{url:string, apiKey:string, session:string, apiKeySource:'settings'|'env'|'none'}>}
+ */
+export async function resolveGatewayConfig(map = null) {
   let m = map;
   if (!m) {
     m = await loadSettingsMap().catch(() => ({}));
   }
   const fromSetting = String(m.wa_gateway_url || '').trim();
   const fromEnv = String(process.env.WA_GATEWAY_URL || '').trim();
-  const chosen = fromSetting || fromEnv;
-  return chosen ? chosen.replace(/\/$/, '') : '';
+  const url = (fromSetting || fromEnv).replace(/\/$/, '');
+
+  const keyFromSetting = String(m.wa_gateway_api_key || '').trim();
+  const keyFromEnv = String(process.env.WA_GATEWAY_API_KEY || '').trim();
+  const apiKey = keyFromSetting || keyFromEnv;
+
+  const session = String(m.wa_gateway_session || '').trim()
+    || String(process.env.WA_GATEWAY_SESSION || '').trim()
+    || 'default';
+
+  return {
+    url,
+    apiKey,
+    session,
+    apiKeySource: keyFromSetting ? 'settings' : (keyFromEnv ? 'env' : 'none'),
+  };
 }
 
 /**

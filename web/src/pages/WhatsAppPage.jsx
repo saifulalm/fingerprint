@@ -60,6 +60,8 @@ export default function WhatsAppPage() {
   const [mode, setMode] = useState('baileys');
   const [gatewayConfigured, setGatewayConfigured] = useState(false);
   const [gatewayUrl, setGatewayUrl] = useState(null);
+  const [gwTest, setGwTest] = useState(null);
+  const [gwTesting, setGwTesting] = useState(false);
   const [deviceInfo, setDeviceInfo] = useState(null);
   const [loading, setLoading] = useState(false);
   const [logs, setLogs] = useState([]);
@@ -82,6 +84,19 @@ export default function WhatsAppPage() {
   const addLog = (msg, type) => {
     const ts = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     setLogs(prev => [{ message: msg, type: type || 'info', timestamp: ts }, ...prev].slice(0, 20));
+  };
+
+  const testGatewayConnection = async () => {
+    setGwTesting(true);
+    try {
+      const res = await api.post('/whatsapp/gateway/test');
+      setGwTest(res.data);
+    } catch (err) {
+      // 502 juga membawa detail (URL, sesi, penyebab) — itu yang ingin dilihat user.
+      setGwTest(err.response?.data || { ok: false, error: err.message });
+    } finally {
+      setGwTesting(false);
+    }
   };
 
   const fetchStatus = async () => {
@@ -358,13 +373,40 @@ export default function WhatsAppPage() {
       </div>
 
       {/* Gateway Info */}
-      {gatewayUrl && (
-        <div style={{ background: 'rgba(6,182,212,0.06)', border: '1px solid rgba(6,182,212,0.15)', borderRadius: 'var(--radius)', padding: '12px 16px', marginBottom: 20, fontSize: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--cyan)', fontWeight: 600, marginBottom: 4 }}>OpenWA Gateway</div>
-          <div style={{ color: 'var(--text-sub)', marginBottom: 4 }}>{gatewayUrl}</div>
-          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t('wa.openwa_desc')}</div>
+      <div style={{ background: 'rgba(6,182,212,0.06)', border: '1px solid rgba(6,182,212,0.15)', borderRadius: 'var(--radius)', padding: '12px 16px', marginBottom: 20, fontSize: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 4 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--cyan)', fontWeight: 600 }}>OpenWA Gateway</div>
+          <button className="btn btn-outline btn-sm" onClick={testGatewayConnection} disabled={gwTesting}>
+            {gwTesting
+              ? <Loader size={12} style={{ marginRight: 5, animation: 'spin 1s linear infinite' }} />
+              : <Plug size={12} style={{ marginRight: 5 }} />}
+            {t('wa.gw_test')}
+          </button>
         </div>
-      )}
+        <div style={{ color: 'var(--text-sub)', marginBottom: 4 }}>{gatewayUrl || t('wa.gw_not_set')}</div>
+        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t('wa.openwa_desc')}</div>
+        {gwTest && (
+          <div style={{
+            marginTop: 8, paddingTop: 8, borderTop: '1px solid rgba(6,182,212,0.15)',
+            color: gwTest.ok ? 'var(--success)' : 'var(--danger)', wordBreak: 'break-word',
+          }}>
+            {gwTest.ok ? (
+              <>
+                <div>{t('wa.gw_ok')} · {gwTest.latencyMs} ms · {gwTest.totalSessions} {t('wa.gw_sessions')}</div>
+                <div style={{ color: 'var(--text-muted)', fontSize: 11, marginTop: 3 }}>
+                  {t('wa.gw_session')}: {gwTest.session}
+                  {gwTest.sessionFound ? ` (${gwTest.sessionState || 'ada'})` : ` — ${t('wa.gw_session_missing')}`}
+                </div>
+              </>
+            ) : (
+              <div>{gwTest.error}</div>
+            )}
+            {gwTest.warning && (
+              <div style={{ color: 'var(--warning)', fontSize: 11, marginTop: 4 }}>{gwTest.warning}</div>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* QR Section — tampil saat belum terhubung, sedang pairing, atau gateway siap */}
       {(status === 'disconnected' || status === 'connecting' || status === 'gateway_ready') && (

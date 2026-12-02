@@ -6,6 +6,7 @@ import {
   sendWhatsAppMessage,
   getWhatsAppQR,
   resetWhatsAppSession,
+  testWhatsAppGateway,
 } from '../controllers/whatsappController.js';
 
 import { asyncHandler } from '../middleware/asyncHandler.js';
@@ -29,6 +30,7 @@ router.post('/connect',    asyncHandler(connectWhatsApp));
 router.post('/disconnect', asyncHandler(disconnectWhatsApp));
 router.post('/reset',      asyncHandler(resetWhatsAppSession));
 router.get('/status',      asyncHandler(getWhatsAppStatus));
+router.post('/gateway/test', asyncHandler(testWhatsAppGateway));
 router.post('/send',       asyncHandler(sendWhatsAppMessage));
 router.get('/qr',          asyncHandler(getWhatsAppQR));
 

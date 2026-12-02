@@ -37,6 +37,31 @@ export default function DeviceCenterPage() {
   const [busyDevice, setBusyDevice] = useState(null);
   const [busyKey, setBusyKey] = useState(null); // "deviceKey:employeeNo" yang sedang diproses
   const [dialog, setDialog] = useState(null); // { deviceKey, user }
+  const [busyClock, setBusyClock] = useState(null);
+
+  /**
+   * Tulis jam WIB server ke perangkat.
+   * Memakai endpoint menu Sinkronisasi agar hanya ada SATU jalur tulis jam —
+   * payload JSON dan XML sama-sama dicoba di service, jadi firmware lama
+   * yang menolak JSON tetap bisa disetel.
+   */
+  const handleSetClock = async (deviceKey) => {
+    setBusyClock(deviceKey);
+    try {
+      const res = await api.post(`/sync/devices/${deviceKey}/clock`);
+      if (res.data.ok) {
+        toast(`${t('sync.clock_synced')} — ${res.data.report?.deviceTime || res.data.written}`, 'success');
+      } else {
+        toast(res.data.error || t('sync.clock_sync_failed'), 'error');
+      }
+      await loadOverview();
+    } catch (err) {
+      const data = err.response?.data;
+      toast(data?.error || err.serverMessage || err.message || t('sync.clock_sync_failed'), 'error');
+    } finally {
+      setBusyClock(null);
+    }
+  };
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -272,7 +297,7 @@ export default function DeviceCenterPage() {
       {!loading && tab === 'overview' && (
         <div style={{ display: 'grid', gap: 16 }}>
           {devices.map((d) => (
-            <DeviceOverviewCard key={d.key} device={d} t={t} />
+            <DeviceOverviewCard key={d.key} device={d} t={t} onSetClock={handleSetClock} busyClock={busyClock} />
           ))}
         </div>
       )}
@@ -361,7 +386,7 @@ export default function DeviceCenterPage() {
 }
 
 /* ── Kartu ringkasan satu perangkat ─────────────────────────────── */
-function DeviceOverviewCard({ device, t }) {
+function DeviceOverviewCard({ device, t, onSetClock, busyClock }) {
   const d = device;
   const work = d.work || {};
   const time = d.time || {};
@@ -442,6 +467,15 @@ function DeviceOverviewCard({ device, t }) {
               <InfoRow label={t('dc.timezone')} value={time.timeZone} mono />
             </>
           )}
+          <button
+            className="btn btn-outline btn-sm"
+            style={{ marginTop: 8 }}
+            onClick={() => onSetClock(d.key)}
+            disabled={!work.online || busyClock === d.key}
+          >
+            <Clock size={13} style={{ marginRight: 6, animation: busyClock === d.key ? 'spin 1s linear infinite' : 'none' }} />
+            {busyClock === d.key ? t('sync.clock_syncing') : t('sync.clock_set')}
+          </button>
 
           <div style={{ height: 14 }} />
           <SubHead icon={Network} label={t('dc.section_network')} />
