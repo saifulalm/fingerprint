@@ -183,6 +183,10 @@ const server = app.listen(config.port, async () => {
   // percobaan tercatat di tabel SyncJob.
   setTimeout(async () => {
     try {
+      // Tabel SyncJob bisa tertinggal versi di server yang tidak menjalankan
+      // `prisma db push`; kolom baru ditambahkan di sini sebelum dipakai.
+      const { ensureSyncJobSchema } = await import('./services/syncJobStore.js');
+      await ensureSyncJobSchema();
       const { startSyncScheduler } = await import('./services/syncScheduler.js');
       startSyncScheduler();
     } catch (err) {
