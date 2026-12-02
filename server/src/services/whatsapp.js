@@ -775,6 +775,10 @@ export const whatsappService = {
     // Memvalidasi di sini membuat pesan error yang jujur sampai ke user.
     const chatId = toWhatsAppJid(to);
 
+    // Error gateway terakhir — dilampirkan ke pesan akhir supaya kegagalan
+    // OpenWA tidak tertutup oleh "WhatsApp belum terhubung".
+    let gatewayError = null;
+
     // Try gateway first
     if (this.isGatewayConfigured()) {
       try {
@@ -786,13 +790,18 @@ export const whatsappService = {
         return result;
       } catch (err) {
         console.error('[WhatsApp] Gateway send error:', err.message);
+        gatewayError = err;
         // Fall through to Baileys
       }
     }
 
     // Baileys direct
     if (!sock || connectionState !== 'connected') {
-      throw new Error('WhatsApp belum terhubung. Scan QR di halaman WhatsApp terlebih dahulu.');
+      throw new Error(
+        'WhatsApp belum terhubung' +
+        (gatewayError ? ` (gateway OpenWA: ${gatewayError.message})` : '') +
+        '. Periksa status sesi OpenWA atau scan QR di halaman WhatsApp terlebih dahulu.',
+      );
     }
     try {
       const msg = await sock.sendMessage(chatId, { text });

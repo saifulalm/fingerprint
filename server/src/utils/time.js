@@ -74,10 +74,9 @@ export function parseDeviceTime(isoStr) {
 export function fmtDateIndonesia(dateOrStr) {
   const d = dateOrStr instanceof Date ? dateOrStr : (dateOrStr ? new Date(dateOrStr) : null);
   if (!d || isNaN(d)) return '-';
-  const day = pad(d.getDate());
-  const month = MONTH_ID_FULL[d.getMonth()];
-  const year = d.getFullYear();
-  return `${day} ${month} ${year}`;
+  const w = wibParts(d);
+  if (!w) return '-';
+  return `${pad(w.date)} ${MONTH_ID_FULL[w.month]} ${w.year}`;
 }
 
 /** Format a JS Date object as Indonesian short date
@@ -87,10 +86,9 @@ export function fmtDateIndonesia(dateOrStr) {
 export function fmtDateIndonesiaShort(dateOrStr) {
   const d = dateOrStr instanceof Date ? dateOrStr : (dateOrStr ? new Date(dateOrStr) : null);
   if (!d || isNaN(d)) return '-';
-  const day = pad(d.getDate());
-  const month = MONTH_ID_SHORT[d.getMonth()];
-  const year = d.getFullYear();
-  return `${day} ${month} ${year}`;
+  const w = wibParts(d);
+  if (!w) return '-';
+  return `${pad(w.date)} ${MONTH_ID_SHORT[w.month]} ${w.year}`;
 }
 
 /** Format a JS Date object as Indonesian datetime - Professional
@@ -100,12 +98,9 @@ export function fmtDateIndonesiaShort(dateOrStr) {
 export function fmtDateTimeIndonesia(dateOrStr) {
   const d = dateOrStr instanceof Date ? dateOrStr : (dateOrStr ? new Date(dateOrStr) : null);
   if (!d || isNaN(d)) return '-';
-  const day = pad(d.getDate());
-  const month = MONTH_ID_FULL[d.getMonth()];
-  const year = d.getFullYear();
-  const hours = pad(d.getHours());
-  const minutes = pad(d.getMinutes());
-  return `${day} ${month} ${year}, ${hours}:${minutes}`;
+  const w = wibParts(d);
+  if (!w) return '-';
+  return `${pad(w.date)} ${MONTH_ID_FULL[w.month]} ${w.year}, ${pad(w.hours)}:${pad(w.minutes)}`;
 }
 
 /** Format a JS Date object as Indonesian datetime with seconds - Professional
@@ -115,13 +110,9 @@ export function fmtDateTimeIndonesia(dateOrStr) {
 export function fmtDateTimeIndonesiaFull(dateOrStr) {
   const d = dateOrStr instanceof Date ? dateOrStr : (dateOrStr ? new Date(dateOrStr) : null);
   if (!d || isNaN(d)) return '-';
-  const day = pad(d.getDate());
-  const month = MONTH_ID_FULL[d.getMonth()];
-  const year = d.getFullYear();
-  const hours = pad(d.getHours());
-  const minutes = pad(d.getMinutes());
-  const seconds = pad(d.getSeconds());
-  return `${day} ${month} ${year} ${hours}:${minutes}:${seconds}`;
+  const w = wibParts(d);
+  if (!w) return '-';
+  return `${pad(w.date)} ${MONTH_ID_FULL[w.month]} ${w.year} ${pad(w.hours)}:${pad(w.minutes)}:${pad(w.seconds)}`;
 }
 
 /** Format date string (YYYY-MM-DD) to Indonesian long format
@@ -171,7 +162,8 @@ export function fmtDateShort(dateOrStr) {
   if (s.includes('T') || (dateOrStr instanceof Date)) {
     const d = dateOrStr instanceof Date ? dateOrStr : new Date(s);
     if (!isNaN(d)) {
-      return `${pad(d.getDate())} ${MONTH_ID_SHORT[d.getMonth()]} ${d.getFullYear()}`;
+      const w = wibParts(d);
+      return `${pad(w.date)} ${MONTH_ID_SHORT[w.month]} ${w.year}`;
     }
     return '-';
   }
@@ -349,8 +341,9 @@ export function fmtDateShortLang(dateOrStr, lang = 'id') {
   if (s.includes('T') || (dateOrStr instanceof Date)) {
     const d = dateOrStr instanceof Date ? dateOrStr : new Date(s);
     if (!isNaN(d)) {
+      const w = wibParts(d);
       const months = normalizeLang(lang) === 'id' ? MONTH_ID_SHORT : MONTH_EN_SHORT;
-      return `${pad(d.getDate())} ${months[d.getMonth()]} ${d.getFullYear()}`;
+      return `${pad(w.date)} ${months[w.month]} ${w.year}`;
     }
     return '-';
   }
@@ -369,8 +362,10 @@ export function dayOfWeekLang(dateStr, lang = 'id') {
   if (!dateStr) return '-';
   const d = dateStr instanceof Date ? dateStr : new Date(dateStr);
   if (isNaN(d)) return '-';
+  const w = wibParts(d);
+  if (!w) return '-';
   const names = normalizeLang(lang) === 'id' ? DAY_NAMES_FULL : DAY_NAMES_EN_FULL;
-  return names[d.getUTCDay()];
+  return names[new Date(Date.UTC(w.year, w.month, w.date, 12)).getUTCDay()];
 }
 
 /** Nama hari singkat sesuai bahasa: id → "Sen" | en → "Mon" */
@@ -378,8 +373,10 @@ export function dayOfWeekShortLang(dateStr, lang = 'id') {
   if (!dateStr) return '-';
   const d = dateStr instanceof Date ? dateStr : new Date(dateStr);
   if (isNaN(d)) return '-';
+  const w = wibParts(d);
+  if (!w) return '-';
   const names = normalizeLang(lang) === 'id' ? DAY_NAMES_SHORT : DAY_NAMES_EN_SHORT;
-  return names[d.getUTCDay()];
+  return names[new Date(Date.UTC(w.year, w.month, w.date, 12)).getUTCDay()];
 }
 
 /**
@@ -389,8 +386,10 @@ export function dayOfWeekShortLang(dateStr, lang = 'id') {
 export function fmtDateTimeLang(dateOrStr, lang = 'id') {
   const d = dateOrStr instanceof Date ? dateOrStr : (dateOrStr ? new Date(dateOrStr) : null);
   if (!d || isNaN(d)) return '-';
+  const w = wibParts(d);
+  if (!w) return '-';
   const months = normalizeLang(lang) === 'id' ? MONTH_ID_FULL : MONTH_EN_FULL;
-  return `${pad(d.getDate())} ${months[d.getMonth()]} ${d.getFullYear()}, ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${pad(w.date)} ${months[w.month]} ${w.year}, ${pad(w.hours)}:${pad(w.minutes)}`;
 }
 
 /**

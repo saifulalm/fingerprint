@@ -5,7 +5,8 @@ import nodemailer from 'nodemailer';
 import { buildDetailedReport, pdfToBuffer, reportFileName, reportTitle } from './reportService.js';
 import { whatsappService } from './whatsapp.js';
 import { fetchAttendanceData } from '../controllers/reportController.js';
-import { fmtDateLong, fmtDateShort, fmtDateTimeIndonesia, nowWIB } from '../utils/time.js';
+import { fmtDateLong } from '../utils/time.js';
+import { splitRecipients } from '../utils/recipients.js';
 import prisma from '../db.js';
 import { loadSettingsMap, settingBool, settingStr, resolveSmtpConfig } from './settingsService.js';
 import { assertGatewayUrlAllowed } from '../utils/urlGuard.js';
@@ -15,22 +16,23 @@ const jobs = new Map(); // scheduleId → cron job
 const WIB_MS = 7 * 60 * 60 * 1000;
 
 // ─── Period → date range ──────────────────────────────────────────────────────
-function periodToRange(period) {
-  const now = new Date(Date.now() + WIB_MS);
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+// Tanggal dihitung dari jam dinding WIB (UTC+7) tanpa bergantung pada zona waktu
+// proses server. Cara lama (`new Date(y,m,d)` dari komponen lokal) mundur satu
+// hari bila server dijalankan dengan TZ=Asia/Jakarta.
+function wibDateKey(daysAgo = 0) {
+  return new Date(Date.now() + WIB_MS - daysAgo * 86_400_000).toISOString().slice(0, 10);
+}
 
-  const subDays = (d, n) => {
-    const r = new Date(d); r.setDate(r.getDate() - n);
-    return { start: r.toISOString().slice(0, 10), end: r.toISOString().slice(0, 10) };
-  };
+function periodToRange(period) {
+  const range = (from, to) => ({ start: wibDateKey(from), end: wibDateKey(to) });
 
   switch (period) {
-    case 'yesterday': return subDays(today, 1);
-    case 'last_week': return { start: subDays(today, 7).start, end: subDays(today, 1).end };
-    case 'last_month': return { start: subDays(today, 30).start, end: subDays(today, 1).end };
-    case 'last_7d': return { start: subDays(today, 6).start, end: subDays(today, 0).end };
-    case 'last_30d': return { start: subDays(today, 29).start, end: subDays(today, 0).end };
-    default: return subDays(today, 1);
+    case 'yesterday': return range(1, 1);
+    case 'last_week': return range(7, 1);
+    case 'last_month': return range(30, 1);
+    case 'last_7d': return range(6, 0);
+    case 'last_30d': return range(29, 0);
+    default: return range(1, 1);
   }
 }
 
@@ -81,11 +83,17 @@ async function sendViaGateway(url, phone, text) {
   const settings = await getSettingsMap().catch(() => ({}));
   assertGatewayUrlAllowed(url, [settings.wa_gateway_url || '']);
   const phoneClean = String(phone).replace(/\D/g, '');
-  await fetch(url, {
+  const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ target: phoneClean, message: text }),
   });
+  // Respons non-2xx dulu dianggap sukses karena body tidak pernah dibaca.
+  // Sekarang kegagalan gateway terlihat di status jadwal.
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`Gateway WhatsApp membalas ${res.status}${body ? `: ${body.slice(0, 200)}` : ''}`);
+  }
 }
 
 // ─── Audit helper ──────────────────────────────────────────────────────────────
@@ -144,7 +152,6 @@ async function executeSchedule(schedule) {
   const s = await getSettingsMap();
   const workStart = settingStr(s, 'work_start', '09:00');
   const workEnd   = settingStr(s, 'work_end', '17:00');
-  const waGateway = waGatewayUrl || s.wa_gateway_url || '';
   // Nama perusahaan dipakai di judul laporan.
   //
   // SEBELUMNYA: `s.company_name || 'Fingerprint System'` — kalau nama
@@ -182,6 +189,46 @@ async function executeSchedule(schedule) {
     const recipientsList = (recipients || '').split(',').map(r => r.trim()).filter(Boolean);
     // Gunakan penerima default Pengaturan bila jadwal tidak menentukan.
     const effectiveRecipients = recipientsList.length ? recipientsList : defaultRecipients;
+
+    // ─── Pisahkan penerima berdasarkan jenisnya ────────────────────────────
+    //
+    // Satu kolom "Penerima" boleh berisi campuran email dan nomor telepon:
+    //   hrd@perusahaan.com, 0812-3456-789, manager@perusahaan.com
+    // Email hanya dikirim ke alamat email, nomor hanya ke WhatsApp. Sebelumnya
+    // SEMUA entri dikirim ke kedua kanal — nomor telepon masuk ke header `To:`
+    // email dan alamat email dikirim ke gateway WhatsApp (selalu gagal).
+    const split = splitRecipients(effectiveRecipients);
+    const needsEmail = channel === 'email' || channel === 'both';
+    const needsWa = channel === 'whatsapp' || channel === 'both';
+
+    if (split.invalid.length) {
+      throw new Error(
+        `Penerima tidak dikenali: ${split.invalid.join(', ')}. ` +
+        'Gunakan email (nama@domain.com) atau nomor WhatsApp (08xx / 628xx).'
+      );
+    }
+    if (!effectiveRecipients.length) {
+      throw new Error(
+        'Tidak ada penerima laporan. Isi kolom penerima pada jadwal, ' +
+        'atau set "Penerima Default Laporan" di tab Pengaturan.'
+      );
+    }
+    if (needsEmail && !split.emails.length) {
+      throw new Error(
+        'Tidak ada alamat email pada daftar penerima. Kanal jadwal meminta email, ' +
+        'tapi yang diisi hanya nomor telepon.'
+      );
+    }
+    if (needsWa && !split.phones.length) {
+      throw new Error(
+        'Tidak ada nomor WhatsApp pada daftar penerima. Kanal jadwal meminta ' +
+        'WhatsApp, tapi yang diisi hanya alamat email.'
+      );
+    }
+    console.log(
+      `[Scheduler] "${name}" penerima: ${split.emails.length} email, ${split.phones.length} WhatsApp` +
+      `${split.duplicateCount ? `, ${split.duplicateCount} duplikat dilewati` : ''}`,
+    );
     // Use professional Indonesian date format
     // Subjek memakai judul yang SAMA dengan isi laporan — kalau judulnya
     // custom ("Rekap Bulanan"), subjek email/WhatsApp juga ikut custom.
@@ -242,17 +289,14 @@ async function executeSchedule(schedule) {
       pdfBuffer = null;
     }
 
-    if (channel === 'email' || channel === 'both') {
-      // Tidak ada penerima = tidak ada yang bisa dikirimi. Ini KEGAGALAN,
-      // bukan kondisi yang boleh dilewati diam-diam.
-      //
-      // SEBELUMNYA kondisi ini hanya memicu `console.warn` dan jadwal tetap
-      // ditandai `success`. User melihat badge hijau padahal TIDAK ADA email
-      // yang pernah dikirim.
-      if (!effectiveRecipients.length) {
+    if (needsEmail) {
+      // Penerima email sudah divalidasi di atas. Guard ini menjaga perilaku
+      // lama: tidak ada penerima = KEGAGALAN, bukan `console.warn` yang
+      // membuat jadwal tetap hijau padahal tidak ada email terkirim.
+      if (!split.emails.length) {
         throw new Error(
-          'Tidak ada penerima laporan. Isi kolom penerima pada jadwal, ' +
-          'atau set "Penerima Default Laporan" di tab Pengaturan.'
+          'Tidak ada alamat email pada daftar penerima. Isi kolom penerima pada ' +
+          'jadwal, atau set "Penerima Default Laporan" di tab Pengaturan.'
         );
       }
 
@@ -289,7 +333,7 @@ async function executeSchedule(schedule) {
 
       await transporter.sendMail({
         from: mailFrom,
-        to: effectiveRecipients.join(', '),
+        to: split.emails.join(', '),
         subject,
         html,
         text,
@@ -297,31 +341,36 @@ async function executeSchedule(schedule) {
       });
       sentChannels.push('email');
       console.log(
-        `[Scheduler] Email sent for "${name}" → ${effectiveRecipients.join(', ')}` +
+        `[Scheduler] Email sent for "${name}" → ${split.emails.join(', ')}` +
         `${attachments.length ? ` | lampiran: ${attachments[0].filename} (${pdfBuffer.length} bytes)` : ''}`,
       );
     }
 
-    if (channel === 'whatsapp' || channel === 'both') {
-      // Sama seperti email: gateway/penerima kosong = kegagalan nyata.
-      if (!effectiveRecipients.length) {
-        throw new Error(
-          'Tidak ada penerima laporan untuk WhatsApp. Isi kolom penerima pada ' +
-          'jadwal, atau set "Penerima Default Laporan" di tab Pengaturan.'
-        );
+    if (needsWa) {
+      // Jalur WhatsApp: OpenWA (whatsappService) memakai endpoint
+      // `/api/sessions/:id/messages/send-text` dengan payload `chatId`+`text`.
+      // Sebelumnya scheduler mem-POST `{target, message}` ke URL gateway yang
+      // sama — bukan format OpenWA, jadi pengiriman selalu gagal walau
+      // gateway-nya sehat. Gateway custom per-jadwal (kolom waGatewayUrl)
+      // tetap memakai jalur lama karena formatnya ditentukan user sendiri.
+      const customGateway = String(waGatewayUrl || '').trim();
+      const textFailures = [];
+      for (const phone of split.phones) {
+        try {
+          if (customGateway) await sendViaGateway(customGateway, phone, text);
+          else await whatsappService.sendMessage(phone, text);
+        } catch (waErr) {
+          textFailures.push(`${phone}: ${waErr.message}`);
+        }
       }
-      if (!waGateway) {
+      if (textFailures.length) {
         throw new Error(
-          'URL gateway WhatsApp belum dikonfigurasi. Set "WA Gateway URL" di tab ' +
-          'Pengaturan, atau set WA_GATEWAY_URL di .env.'
+          `WhatsApp gagal untuk ${textFailures.length}/${split.phones.length} nomor: ` +
+          textFailures.join(' | '),
         );
-      }
-
-      for (const recipient of effectiveRecipients) {
-        await sendViaGateway(waGateway, recipient, text);
       }
       sentChannels.push('whatsapp');
-      console.log(`[Scheduler] WhatsApp sent for "${name}" to ${effectiveRecipients.length} recipient(s)`);
+      console.log(`[Scheduler] WhatsApp sent for "${name}" to ${split.phones.length} number(s)`);
 
       // ─── Lampiran PDF via WhatsApp ──────────────────────────────────────────
       //
@@ -341,19 +390,19 @@ async function executeSchedule(schedule) {
           : `Attendance report ${fmtDateLong(startDate)} to ${fmtDateLong(endDate)}`;
 
         const docFailures = [];
-        for (const recipient of effectiveRecipients) {
+        for (const phone of split.phones) {
           try {
             await whatsappService.sendDocument(
-              recipient, pdfBuffer, pdfFilename, 'application/pdf', caption,
+              phone, pdfBuffer, pdfFilename, 'application/pdf', caption,
             );
-            console.log(`[Scheduler] WhatsApp document sent to ${recipient} (${pdfBuffer.length} bytes)`);
+            console.log(`[Scheduler] WhatsApp document sent to ${phone} (${pdfBuffer.length} bytes)`);
           } catch (docErr) {
             // Lampiran gagal → pesan teks sudah terkirim. Jangan gagalkan
             // seluruh job hanya karena satu dokumen tidak bisa dikirim.
             console.error(
-              `[Scheduler] Gagal kirim dokumen WhatsApp ke ${recipient}:`, docErr.message,
+              `[Scheduler] Gagal kirim dokumen WhatsApp ke ${phone}:`, docErr.message,
             );
-            docFailures.push({ recipient, error: docErr.message });
+            docFailures.push({ recipient: phone, error: docErr.message });
           }
         }
 
@@ -372,11 +421,11 @@ async function executeSchedule(schedule) {
           attachmentFailures = {
             channel: 'whatsapp',
             count: docFailures.length,
-            total: effectiveRecipients.length,
+            total: split.phones.length,
             detail,
           };
           console.error(
-            `[Scheduler] ${docFailures.length}/${effectiveRecipients.length} lampiran WhatsApp GAGAL: ${detail}`,
+            `[Scheduler] ${docFailures.length}/${split.phones.length} lampiran WhatsApp GAGAL: ${detail}`,
           );
         }
       }
@@ -390,6 +439,11 @@ async function executeSchedule(schedule) {
       ? `Lampiran PDF gagal untuk ${attachmentFailures.count}/${attachmentFailures.total} penerima: ${attachmentFailures.detail}`
       : null;
 
+    const recipientSummary = [
+      split.emails.length ? `${split.emails.length} email` : null,
+      split.phones.length ? `${split.phones.length} WhatsApp` : null,
+    ].filter(Boolean).join(' + ');
+
     await prisma.reportSchedule.update({
       where: { id },
       data: { lastRun: new Date(), lastStatus: finalStatus, lastError: finalError },
@@ -397,8 +451,8 @@ async function executeSchedule(schedule) {
     await logAudit(
       'schedule',
       hasAttachmentFailures
-        ? `Schedule "${name}" ran PARTIALLY — ${sentChannels.join('+')} to ${effectiveRecipients.length} recipient(s), ${finalError}`
-        : `Schedule "${name}" ran successfully — ${sentChannels.join('+')} to ${effectiveRecipients.length} recipient(s)`,
+        ? `Schedule "${name}" ran PARTIALLY — ${sentChannels.join('+')} ke ${recipientSummary}, ${finalError}`
+        : `Schedule "${name}" ran successfully — ${sentChannels.join('+')} ke ${recipientSummary}`,
       'scheduler'
     );
     console.log(
@@ -413,6 +467,7 @@ async function executeSchedule(schedule) {
       success: true,
       channels: sentChannels,
       recipients: effectiveRecipients,
+      deliveredTo: { emails: split.emails, phones: split.phones },
       period: { startDate, endDate },
       // Non-null kalau sebagian lampiran PDF gagal terkirim. Pemanggil
       // (mis. controller "Kirim Sekarang") menampilkan ini sebagai

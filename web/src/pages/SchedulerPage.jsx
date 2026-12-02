@@ -179,8 +179,17 @@ function ScheduleForm({ edit, onSave, onCancel, templateDraft }) {
   const handleSave = async () => {
     if (!form.name.trim()) { setError(t('sched.error_name_required')); return; }
     if (!form.cronExpr.trim()) { setError(t('sched.error_cron_required')); return; }
-    if ((form.channel === 'email' || form.channel === 'both') && !form.recipients.trim()) {
+    if (form.channel !== 'whatsapp' && !form.recipients.trim()) {
       setError(t('sched.error_recipients_required')); return; }
+    // Kolom penerima boleh berisi campuran email dan nomor. Kanal menentukan
+    // jenis mana yang wajib ada; validasi yang sama juga jalan di server.
+    const entries = form.recipients.split(',').map(s => s.trim()).filter(Boolean);
+    const hasEmail = entries.some(e => /@/.test(e));
+    const hasPhone = entries.some(e => /^\+?[\d][\d\s().-]{6,}$/.test(e));
+    if (form.channel === 'email' && !hasEmail) { setError(t('sched.error_no_email')); return; }
+    if (form.channel === 'whatsapp' && !hasPhone) { setError(t('sched.error_no_phone')); return; }
+    if (form.channel === 'both' && (!hasEmail || !hasPhone)) {
+      setError(t(!hasEmail ? 'sched.error_no_email' : 'sched.error_no_phone')); return; }
     setSaving(true);
     setError('');
     try {
@@ -383,6 +392,9 @@ function ScheduleForm({ edit, onSave, onCancel, templateDraft }) {
           </label>
           <input className="form-control" value={form.recipients} onChange={e => set('recipients', e.target.value)}
             placeholder={t('sched.recipients_placeholder')} />
+          <p style={{ margin: '6px 0 0', fontSize: 11.5, color: 'var(--text-muted)' }}>
+            {t('sched.recipients_hint')}
+          </p>
         </div>
 
         {/* WhatsApp Gateway */}

@@ -1,12 +1,13 @@
 // Report controller — email, WhatsApp preview, export, and HTML preview endpoints
 import nodemailer from 'nodemailer';
-import { dateKey, dayOfWeek, dayOfWeekShort, fmtDateLong, fmtDateLongLang, fmtDateShort, fmtDateShortLang, fmtDateTimeFull, fmtDateTimeIndonesia, fmtDateTimeLang, fmtTime, fmtWIBShort, isValidDateStr, nowWIB, wibRangeToUtc } from '../utils/time.js';
+import { dateKey, dayOfWeek, dayOfWeekShort, fmtDateLong, fmtDateLongLang, fmtDateShort, fmtDateShortLang, fmtDateTimeFull, fmtDateTimeIndonesia, fmtDateTimeLang, fmtTime, fmtWIBShort, isValidDateStr, wibRangeToUtc } from '../utils/time.js';
 import { buildDetailedReport, buildExportReport, pdfToBuffer, reportFileName, reportTitle } from '../services/reportService.js';
 import { syncRangeToDb, checkRangeCoverage } from '../services/attendanceSyncService.js';
 import { loadSettingsMap, settingStr, settingBool, settingInt, resolveSmtpConfig } from '../services/settingsService.js';
 import prisma from '../db.js';
 import { createNameResolver, preferRealName, resolveCanonicalEmployeeNo } from '../services/employeeIdentityService.js';
 import { whatsappService } from '../services/whatsapp.js';
+import { splitRecipients } from '../utils/recipients.js';
 
 const DEFAULT_WORK_START = '09:00';
 const DEFAULT_WORK_END = '17:00';
@@ -342,8 +343,16 @@ export async function sendReportEmail(req, res) {
       ? recipientsParam.split(',').map(r => r.trim()).filter(Boolean)
       : await getDefaultRecipients();
 
-    if (!recipientsList.length) {
-      return res.status(400).json({ error: 'Tidak ada penerima laporan. Atur REPORT_DEFAULT_RECIPIENTS di .env atau isi kolom penerima.' });
+    // Kanal email hanya memakai alamat email. Nomor telepon pada daftar
+    // campuran dilewati (bukan dikirim ke header `To:` yang pasti ditolak SMTP).
+    const { emails: emailRecipients, invalid: invalidEmailRecipients } = splitRecipients(recipientsList);
+    if (invalidEmailRecipients.length) {
+      return res.status(400).json({
+        error: `Penerima tidak dikenali: ${invalidEmailRecipients.join(', ')}. Gunakan email atau nomor WhatsApp (08xx / 628xx).`,
+      });
+    }
+    if (!emailRecipients.length) {
+      return res.status(400).json({ error: 'Tidak ada alamat email pada daftar penerima. Isi kolom penerima dengan alamat email.' });
     }
 
     const { workStart, workEnd, detectLate: isLateEnabled, toleranceMinutes, companyName, lang, branding } =
@@ -374,7 +383,7 @@ export async function sendReportEmail(req, res) {
     const htmlWithMeta = html.replace('</body>', `
 <div style="padding:20px 24px;background:#f8fafc;border-top:1px solid #e2e8f0;text-align:center">
   <p style="margin:0 0 6px;font-size:12px;color:#64748b">
-    ${sentToLabel}: ${recipientsList.join(', ')}
+    ${sentToLabel}: ${emailRecipients.join(', ')}
   </p>
 </div></body>`);
 
@@ -413,20 +422,20 @@ export async function sendReportEmail(req, res) {
 
     await transporter.sendMail({
       from:    smtp.from || smtp.user,
-      to:      recipientsList.join(', '),
+      to:      emailRecipients.join(', '),
       subject,
       html:    htmlWithMeta,
       text,
       attachments,
     });
 
-    console.log(`[report/email] Sent to ${recipientsList.join(', ')} | period: ${startDate}–${endDate} | lang: ${lang} | attachments: ${attachments.length}`);
+    console.log(`[report/email] Sent to ${emailRecipients.join(', ')} | period: ${startDate}–${endDate} | lang: ${lang} | attachments: ${attachments.length}`);
     res.json({
       success: true,
       message: lang === 'id'
-        ? `Laporan absensi terkirim ke ${recipientsList.length} penerima`
-        : `Report email sent to ${recipientsList.length} recipient(s)`,
-      recipients: recipientsList,
+        ? `Laporan absensi terkirim ke ${emailRecipients.length} penerima email`
+        : `Report email sent to ${emailRecipients.length} recipient(s)`,
+      recipients: emailRecipients,
       attachments: attachments.map((a) => ({ filename: a.filename, size: a.content.length })),
       stats,
     });
@@ -588,6 +597,25 @@ export async function sendReportWhatsApp(req, res) {
       }
     }
 
+    // Kanal WhatsApp hanya memakai nomor telepon. Alamat email pada daftar
+    // campuran dilewati — sebelumnya `toWhatsAppJid('hrd@x.com')` melempar
+    // "Nomor WhatsApp tidak valid" untuk setiap email.
+    const {
+      phones: waRecipients,
+      emails: skippedEmails,
+      invalid: invalidWaRecipients,
+    } = splitRecipients(recipientsList);
+    if (invalidWaRecipients.length) {
+      return res.status(400).json({
+        error: `Penerima tidak dikenali: ${invalidWaRecipients.join(', ')}. Gunakan nomor WhatsApp (08xx / 628xx).`,
+      });
+    }
+    if (!waRecipients.length) {
+      return res.status(400).json({
+        error: 'Tidak ada nomor WhatsApp pada daftar penerima. Isi kolom penerima dengan nomor (08xx / 628xx).',
+      });
+    }
+
     await ensureRangeSynced(startDate, endDate);
     const { data, stats } = await fetchAttendanceData(startDate, endDate, workStart, workEnd);
 
@@ -659,7 +687,7 @@ export async function sendReportWhatsApp(req, res) {
       `▸ ${waUnique}: *${stats.uniqueUsers}*`,
       `▸ ${waDays}: *${stats.uniqueDays}*`,
       ``,
-      `🕐 ${waGen}: ${fmtDateTimeLang(nowWIB('full'), language)} WIB`,
+      `🕐 ${waGen}: ${fmtDateTimeLang(new Date(), language)} WIB`,
       `─────────────────`,
       `_${waFooter}_`,
     ];
@@ -706,7 +734,7 @@ export async function sendReportWhatsApp(req, res) {
     // lewat whatsappService, dan hasil per-penerima dikembalikan agar user
     // tahu mana yang gagal.
     const results = [];
-    for (const recipient of recipientsList) {
+    for (const recipient of waRecipients) {
       try {
         let sent;
 
@@ -746,20 +774,23 @@ export async function sendReportWhatsApp(req, res) {
     const sentCount = results.filter(r => r.ok).length;
     const failedCount = results.length - sentCount;
 
-    const waNote = language === 'id'
-      ? (recipientsList.length
-          ? `${sentCount} pesan terkirim${failedCount ? `, ${failedCount} gagal` : ''}.`
-          : 'Tidak ada penerima — pesan dibuat tetapi belum dikirim. Kirim parameter recipients.')
-      : (recipientsList.length
-          ? `${sentCount} message(s) sent${failedCount ? `, ${failedCount} failed` : ''}.`
-          : 'No recipients provided — message generated but not sent. Pass recipients query param.');
+    const skippedNote = skippedEmails.length
+      ? (language === 'id'
+          ? ` ${skippedEmails.length} alamat email dilewati (kanal WhatsApp).`
+          : ` ${skippedEmails.length} email address(es) skipped (WhatsApp channel).`)
+      : '';
 
-    console.log(`[report/whatsapp] ${startDate}–${endDate} | recipients: ${recipientsList.join(', ') || 'none'} | terkirim: ${sentCount}/${recipientsList.length}`);
+    const waNote = (language === 'id'
+      ? `${sentCount} pesan terkirim${failedCount ? `, ${failedCount} gagal` : ''}.`
+      : `${sentCount} message(s) sent${failedCount ? `, ${failedCount} failed` : ''}.`) + skippedNote;
+
+    console.log(`[report/whatsapp] ${startDate}–${endDate} | recipients: ${waRecipients.join(', ')} | terkirim: ${sentCount}/${waRecipients.length}`);
 
     res.json({
       success: failedCount === 0,
       message: whatsappText,
-      recipients: recipientsList,
+      recipients: waRecipients,
+      skippedEmails,
       results,
       sentCount,
       failedCount,

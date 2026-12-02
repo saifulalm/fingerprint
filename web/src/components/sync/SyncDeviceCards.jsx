@@ -9,10 +9,22 @@ function lagLabel(minutes, t) {
   return `${Math.round(minutes / 1440)} ${t('sync.days')}`;
 }
 
-function fmt(ts) {
+function fmt(ts, withWib = true) {
   if (!ts) return '—';
   const d = new Date(ts);
-  return d.toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' });
+  if (isNaN(d)) return '—';
+  // Selalu tampilkan WIB, apa pun zona waktu browser/komputer admin.
+  const text = d.toLocaleString('id-ID', {
+    timeZone: 'Asia/Jakarta', dateStyle: 'short', timeStyle: 'short',
+  });
+  return withWib ? `${text} WIB` : text;
+}
+
+function skewLabel(seconds) {
+  if (seconds == null) return '—';
+  const abs = Math.abs(seconds);
+  if (abs < 60) return `${seconds > 0 ? '+' : ''}${seconds} s`;
+  return `${seconds > 0 ? '+' : ''}${Math.round(seconds / 60)} mnt`;
 }
 
 const statusColor = {
@@ -104,11 +116,23 @@ export default function SyncDeviceCards({ devices, probing, onProbe, onSyncNow, 
               )}
 
               {d.probe && (
-                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', display: 'grid', gap: 3 }}>
                   {d.probe.error
                     ? <span style={{ color: 'var(--danger)' }}>{d.probe.error}</span>
                     : <>
-                        {d.probe.model || 'Hikvision'} · {t('sync.clock_skew')}: {d.probe.clockSkewSeconds ?? 0}s
+                        <span>{d.probe.model || 'Hikvision'} · {fmt(d.probe.deviceTime)}</span>
+                        <span style={{
+                          color: d.probe.clockStatus === 'drift'
+                            ? 'var(--danger)'
+                            : d.probe.clockStatus === 'ok' ? 'var(--success)' : 'var(--text-muted)',
+                        }}>
+                          <Clock size={11} style={{ verticalAlign: -1, marginRight: 4 }} />
+                          {d.probe.clockStatus === 'ok'
+                            ? `${t('sync.clock_ok')} (${skewLabel(d.probe.clockSkewSeconds)})`
+                            : d.probe.clockStatus === 'drift'
+                              ? `${t('sync.clock_drift')}: ${skewLabel(d.probe.clockSkewSeconds)}`
+                              : t('sync.clock_unknown')}
+                        </span>
                       </>}
                 </div>
               )}

@@ -4,9 +4,10 @@ import { config } from '../config/index.js';
 import { getSyncSettings } from './syncSettings.js';
 import { getDeviceInfo } from './hikvision.js';
 import { fetchEventTotal } from './hikvision.js';
-import { fetchDeviceClock } from './deviceClock.js';
+import { fetchDeviceClock, clockStatusFromSkew, CLOCK_TOLERANCE_SECONDS } from './deviceClock.js';
 import { todayWIB } from './syncService.js';
 import { latestJob, listJobs } from './syncJobStore.js';
+import { fmtDateTimeIndonesiaFull } from '../utils/time.js';
 
 const WIB_MS = 7 * 60 * 60 * 1000;
 
@@ -95,20 +96,26 @@ export async function probeDevices() {
   for (const [key, dev] of Object.entries(config.devices)) {
     const info = await getDeviceInfo(dev);
     let clockSkewSeconds = null;
+    let clockStatus = 'unknown';
     let deviceTime = null;
-    let tzOffset = null;
+    let taggedOffset = null;
     if (info?.status === 'online') {
       const clock = await fetchDeviceClock(dev);
       deviceTime = clock.deviceTime;
-      tzOffset = clock.tzOffset;
-      if (deviceTime) {
-        const deviceTs = new Date(deviceTime).getTime();
-        if (!isNaN(deviceTs)) clockSkewSeconds = Math.round((deviceTs - Date.now()) / 1000);
+      taggedOffset = clock.taggedOffset || null;
+      clockSkewSeconds = clock.skewSeconds ?? null;
+      clockStatus = clockStatusFromSkew(clockSkewSeconds);
+      if (clock.error) {
+        // Jam tidak terbaca bukan alasan menganggap perangkat mati; status
+        // jam tetap 'unknown' dan error perangkat asli dipertahankan.
+        clockStatus = 'unknown';
       }
     }
     let totalToday = null;
     if (info?.status === 'online') {
-      const r = await fetchEventTotal(dev, todayWIB(), todayWIB(), { tzOffset: tzOffset || config.tzOffset });
+      // Rentang query memakai zona yang sama dengan sync (WIB), bukan tag
+      // zona dari perangkat yang bisa +08:00.
+      const r = await fetchEventTotal(dev, todayWIB(), todayWIB(), { tzOffset: config.tzOffset });
       totalToday = r.total;
     }
     out.push({
@@ -120,7 +127,10 @@ export async function probeDevices() {
       serialNo: info?.serialNumber || null,
       firmwareVersion: info?.firmwareVersion || null,
       deviceTime,
+      taggedOffset,
       clockSkewSeconds,
+      clockStatus,
+      clockToleranceSeconds: CLOCK_TOLERANCE_SECONDS,
       deviceEventToday: totalToday,
       error: info?.error || null,
     });
@@ -135,7 +145,19 @@ export async function getSyncOverview() {
     getCoverageGaps({ days: 30 }),
     getSyncHistory({ limit: 10 }),
   ]);
-  return { serverTime: new Date(), todayWib: todayWIB(), settings, devices, coverageGaps: gaps, recentJobs: history };
+  const now = new Date();
+  return {
+    serverTime: now,
+    // Jam server diformat eksplisit sebagai WIB: tidak bergantung pada TZ
+    // proses Node di server produksi.
+    serverTimeWib: fmtDateTimeIndonesiaFull(now),
+    timezone: 'Asia/Jakarta (WIB, UTC+07:00)',
+    todayWib: todayWIB(),
+    settings,
+    devices,
+    coverageGaps: gaps,
+    recentJobs: history,
+  };
 }
 
 export default { getSyncOverview, getDeviceStatuses, getCoverageGaps, getSyncHistory, probeDevices };

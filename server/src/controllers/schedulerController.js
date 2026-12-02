@@ -5,6 +5,7 @@ import prisma from '../db.js';
 import { validateGatewayUrl, maskSensitiveUrl } from '../utils/urlGuard.js';
 import { loadSettingsMap } from '../services/settingsService.js';
 import { getScheduleTemplates, validateScheduleTemplates } from '../services/schedulerTemplateService.js';
+import { splitRecipients } from '../utils/recipients.js';
 
 /**
  * Sanitasi satu schedule sebelum dikirim ke frontend.
@@ -152,6 +153,24 @@ async function validateSchedulePayload(body, { partial = false } = {}) {
     const recipients = String(body.recipients).trim();
     if (recipients.length > 2000) {
       return { ok: false, error: 'recipients terlalu panjang' };
+    }
+    // Satu kolom boleh berisi campuran email + nomor WhatsApp. Entri yang
+    // bukan keduanya ditolak DI SINI supaya tidak baru ketahuan saat jadwal
+    // jalan (dan muncul sebagai "failed" di riwayat, bukan di form).
+    const split = splitRecipients(recipients);
+    if (split.invalid.length) {
+      return {
+        ok: false,
+        error: `Penerima tidak dikenali: ${split.invalid.join(', ')}. ` +
+          'Gunakan email (nama@domain.com) atau nomor WhatsApp (08xx / 628xx).',
+      };
+    }
+    const channel = data.channel || String(body.channel || '').trim();
+    if (channel === 'email' && !split.emails.length) {
+      return { ok: false, error: 'Kanal email butuh minimal satu alamat email pada penerima.' };
+    }
+    if (channel === 'whatsapp' && !split.phones.length) {
+      return { ok: false, error: 'Kanal WhatsApp butuh minimal satu nomor telepon pada penerima.' };
     }
     data.recipients = recipients;
   }

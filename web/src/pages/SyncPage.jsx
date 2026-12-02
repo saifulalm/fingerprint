@@ -11,6 +11,19 @@ import SyncSettingsPanel from '../components/sync/SyncSettingsPanel.jsx';
 
 const TABS = ['overview', 'backfill', 'history', 'settings'];
 
+/** Tanggal kalender WIB (YYYY-MM-DD) — tidak mengikuti zona waktu browser. */
+function wibDate(daysAgo = 0) {
+  return new Date(Date.now() - daysAgo * 86_400_000)
+    .toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
+}
+
+function fmtWib(ts) {
+  if (!ts) return '—';
+  return `${new Date(ts).toLocaleString('id-ID', {
+    timeZone: 'Asia/Jakarta', dateStyle: 'short', timeStyle: 'short',
+  })} WIB`;
+}
+
 export default function SyncPage() {
   const { t } = useLang();
   const toast = useToast();
@@ -96,8 +109,8 @@ export default function SyncPage() {
   };
 
   const handleSyncNow = (onlyDevices) => {
-    const today = new Date().toISOString().slice(0, 10);
-    const from = new Date(Date.now() - 13 * 86400000).toISOString().slice(0, 10);
+    const today = wibDate(0);
+    const from = wibDate(13);
     return runSync({ startDate: from, endDate: today, devices: onlyDevices, kind: 'manual' }, onlyDevices?.[0]);
   };
 
@@ -122,6 +135,11 @@ export default function SyncPage() {
         <div>
           <h1 style={{ margin: 0, fontSize: 22, fontWeight: 800, letterSpacing: '-.4px' }}>{t('sync.title')}</h1>
           <p style={{ margin: '4px 0 0', fontSize: 12.5, color: 'var(--text-sub)' }}>{t('sync.subtitle')}</p>
+          {overview?.serverTimeWib && (
+            <p style={{ margin: '3px 0 0', fontSize: 11.5, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+              {t('sync.server_clock')}: {overview.serverTimeWib} WIB · {overview.timezone}
+            </p>
+          )}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <span style={{
@@ -164,9 +182,9 @@ export default function SyncPage() {
         <div style={{ display: 'grid', gap: 12, gridTemplateColumns: 'repeat(auto-fit,minmax(280px,1fr))' }}>
           {[0, 1].map((i) => (
             <div key={i} className="card" style={{ padding: 20, height: 190 }}>
-              <div style={{ height: 14, width: '55%', borderRadius: 4, background: 'rgba(255,255,255,.07)', marginBottom: 12 }} />
-              <div style={{ height: 10, width: '85%', borderRadius: 4, background: 'rgba(255,255,255,.05)', marginBottom: 8 }} />
-              <div style={{ height: 10, width: '70%', borderRadius: 4, background: 'rgba(255,255,255,.05)' }} />
+              <div style={{ height: 14, width: '55%', borderRadius: 'var(--radius-xs)', background: 'rgba(255,255,255,.07)', marginBottom: 12 }} />
+              <div style={{ height: 10, width: '85%', borderRadius: 'var(--radius-xs)', background: 'rgba(255,255,255,.05)', marginBottom: 8 }} />
+              <div style={{ height: 10, width: '70%', borderRadius: 'var(--radius-xs)', background: 'rgba(255,255,255,.05)' }} />
             </div>
           ))}
         </div>
